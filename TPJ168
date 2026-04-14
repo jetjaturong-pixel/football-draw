@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Football Draw Pro (OBS Ready)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js" type="module"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js" type="module"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js" type="module"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;600&display=swap');
+        body { 
+            font-family: 'Kanit', sans-serif; 
+            background-color: #0f172a; 
+            color: #f8fafc; 
+            overflow-x: hidden;
+            margin: 0;
+            transition: background-color 0.5s ease;
+        }
+        /* Style สำหรับ OBS View */
+        body.obs-view { 
+            background-color: transparent !important; 
+            background-image: radial-gradient(circle at center, #1e293b 0%, #0f172a 100%);
+        }
+        .obs-hide { display: none !important; }
+        .glass-card { background: rgba(30, 41, 59, 0.75); backdrop-filter: blur(8px); border: 1px solid rgba(255, 255, 255, 0.1); }
+        .team-item { transition: all 0.2s; cursor: pointer; }
+        .selected-team { border: 2px solid #3b82f6 !important; background: rgba(59, 130, 246, 0.3) !important; transform: scale(1.05); }
+        .group-card { border-top: 4px solid #3b82f6; transition: transform 0.3s ease; }
+        @keyframes fadeInScale { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+        .animate-pop { animation: fadeInScale 0.3s ease-out forwards; }
+        .loader { width: 16px; height: 16px; border: 2px solid #f3f3f3; border-top: 2px solid #3498db; border-radius: 50%; animation: spin 1s linear infinite; display: inline-block; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="min-h-screen">
+
+    <!-- Header จะหายไปเมื่ออยู่ในโหมด OBS -->
+    <header id="main-header" class="p-3 glass-card sticky top-0 z-50 flex flex-col md:flex-row justify-between items-center gap-3">
+        <div class="flex items-center gap-3">
+            <h1 class="text-lg font-bold bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
+                🏆 Football Draw Pro
+            </h1>
+            <div id="sync-status" class="hidden"><span class="loader"></span> <span class="text-[10px] text-slate-400">Saving...</span></div>
+        </div>
+        
+        <nav class="flex gap-1 bg-slate-800/50 p-1 rounded-lg border border-white/5 overflow-x-auto max-w-full">
+            <button onclick="switchTab('tab-setup')" id="btn-tab-setup" class="px-3 py-1.5 text-xs rounded-md transition whitespace-nowrap">1. ตั้งค่า</button>
+            <button onclick="switchTab('tab-draw')" id="btn-tab-draw" class="px-3 py-1.5 text-xs rounded-md transition whitespace-nowrap">2. จับสลาก</button>
+            <button onclick="switchTab('tab-result')" id="btn-tab-result" class="px-3 py-1.5 text-xs rounded-md transition whitespace-nowrap">3. ผลการจัดสาย</button>
+            <div class="w-px bg-white/10 mx-1"></div>
+            <!-- ปุ่มสลับโหมด OBS -->
+            <button onclick="toggleObsMode()" id="btn-obs-mode" class="px-3 py-1.5 text-xs rounded-md bg-slate-700 hover:bg-slate-600 transition whitespace-nowrap">ผู้ชม (OBS)</button>
+        </nav>
+    </header>
+
+    <main class="p-4 max-w-7xl mx-auto">
+        <!-- แถบตั้งค่าจะหายไปเมื่ออยู่ในโหมด OBS -->
+        <div id="config-bar" class="glass-card p-3 rounded-xl mb-6 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+            <div>
+                <label class="block text-[10px] text-slate-400 mb-1 uppercase">จำนวนทีม</label>
+                <input type="number" id="total-teams" value="16" class="w-full bg-slate-800 border border-slate-700 p-1.5 rounded text-sm text-white outline-none focus:border-blue-500">
+            </div>
+            <div>
+                <label class="block text-[10px] text-slate-400 mb-1 uppercase">จำนวนสาย</label>
+                <input type="number" id="group-count" value="4" class="w-full bg-slate-800 border border-slate-700 p-1.5 rounded text-sm text-white outline-none focus:border-blue-500">
+            </div>
+            <div class="col-span-2 flex gap-2">
+                <button id="setup-manual-btn" class="flex-1 bg-emerald-600 hover:bg-emerald-500 py-1.5 rounded font-bold transition text-xs">เริ่มต้นใหม่</button>
+                <button id="reset-btn" class="bg-red-900/40 hover:bg-red-800 py-1.5 px-3 rounded transition border border-red-700/50 text-xs">ล้างทั้งหมด</button>
+            </div>
+        </div>
+
+        <!-- ส่วนของแผงควบคุม (Setup) -->
+        <section id="tab-setup" class="tab-content space-y-4">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div class="glass-card p-3 rounded-xl space-y-3">
+                    <h2 class="text-sm font-bold text-blue-400 border-b border-white/10 pb-1">นำเข้าชื่อทีม (Bulk)</h2>
+                    <textarea id="bulk-team-input" rows="5" class="w-full bg-slate-900 border border-slate-700 p-2 rounded text-xs text-white outline-none focus:border-blue-500" placeholder="ใส่ชื่อทีมบรรทัดละ 1 ชื่อ..."></textarea>
+                    <button id="apply-bulk-btn" class="w-full py-2 bg-blue-600 hover:bg-blue-500 rounded font-bold transition text-[10px] uppercase">บันทึกชื่อทีม</button>
+                </div>
+                <div class="lg:col-span-2 glass-card p-3 rounded-xl">
+                    <h2 class="text-sm font-bold text-blue-400 border-b border-white/10 pb-2 mb-3">แก้ไขข้อมูลทีม / โลโก้</h2>
+                    <div id="teams-inputs-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[400px] overflow-y-auto pr-1"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ส่วนของการจับสลาก (Draw) -->
+        <section id="tab-draw" class="tab-content space-y-4 hidden">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div class="lg:col-span-4 glass-card p-3 rounded-xl flex flex-col h-fit">
+                    <h2 class="text-sm font-bold text-yellow-400 border-b border-white/10 pb-2 mb-3 flex justify-between items-center">
+                        เลือกทีมเพื่อจับสลาก
+                        <span id="pool-count" class="text-[10px] bg-yellow-500/20 px-2 py-0.5 rounded">0</span>
+                    </h2>
+                    <div id="available-teams-pool" class="flex flex-wrap gap-1.5 max-h-[300px] overflow-y-auto"></div>
+                </div>
+                <div class="lg:col-span-8 glass-card p-3 rounded-xl">
+                    <h2 class="text-sm font-bold text-blue-400 border-b border-white/10 pb-2 mb-3">กระดานจัดสาย</h2>
+                    <div id="admin-groups-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ส่วนแสดงผลรวม (Result) - ส่วนนี้จะถูกแสดงใน OBS -->
+        <section id="tab-result" class="tab-content space-y-4 hidden">
+            <h2 id="result-title" class="text-2xl font-bold text-center mb-6 hidden">ผลการแบ่งสายฟุตบอล 7 คน</h2>
+            <div id="groups-display" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
+        </section>
+    </main>
+
+    <!-- Overlay ตกแต่งสำหรับ OBS -->
+    <div id="obs-footer" class="fixed bottom-0 left-0 w-full p-4 glass-card border-t border-white/10 flex justify-between items-center hidden">
+        <div class="flex items-center gap-2">
+            <div class="w-3 h-3 bg-red-600 rounded-full animate-pulse"></div>
+            <span class="text-xs font-bold uppercase tracking-widest">Live Draw Results</span>
+        </div>
+        <div class="text-[10px] text-slate-400 uppercase">Football Tournament Management System</div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'football-draw-default';
+
+        let user = null;
+        let selectedTeamId = null;
+        let currentTab = 'tab-setup';
+        let isObsMode = false;
+        let currentState = { config: { totalTeams: 0, groups: 0 }, teams: [] };
+        let lastPayload = "";
+
+        const teamInputsGrid = document.getElementById('teams-inputs-grid');
+        const poolContainer = document.getElementById('available-teams-pool');
+        const adminGroupsGrid = document.getElementById('admin-groups-grid');
+        const groupsDisplay = document.getElementById('groups-display');
+        const syncStatus = document.getElementById('sync-status');
+
+        // ฟังก์ชันสลับโหมดผู้ชมสำหรับ OBS
+        window.toggleObsMode = () => {
+            isObsMode = !isObsMode;
+            document.body.classList.toggle('obs-view', isObsMode);
+            document.getElementById('main-header').classList.toggle('obs-hide', isObsMode);
+            document.getElementById('config-bar').classList.toggle('obs-hide', isObsMode);
+            document.getElementById('obs-footer').classList.toggle('hidden', !isObsMode);
+            document.getElementById('result-title').classList.toggle('hidden', !isObsMode);
+            
+            if (isObsMode) {
+                // บังคับแสดงหน้าผลลัพธ์เท่านั้น
+                document.querySelectorAll('.tab-content').forEach(t => t.classList.add('hidden'));
+                document.getElementById('tab-result').classList.remove('hidden');
+            } else {
+                switchTab(currentTab);
+            }
+        };
+
+        const initAuth = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (err) {
+                console.error("Auth failed", err);
+            }
+        };
+
+        onAuthStateChanged(auth, (u) => {
+            user = u;
+            if (user) {
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'footballDraw', 'mainState');
+                onSnapshot(docRef, (snap) => {
+                    if (snap.exists()) {
+                        const data = snap.data();
+                        if (data.payload && data.payload !== lastPayload) {
+                            try {
+                                lastPayload = data.payload;
+                                currentState = JSON.parse(data.payload);
+                                renderUI();
+                            } catch (e) { console.error("Parse error", e); }
+                        }
+                    }
+                }, (err) => console.error("Listen error", err));
+            }
+        });
+        
+        initAuth();
+
+        async function syncState(state) {
+            if (!user) return;
+            syncStatus.classList.remove('hidden');
+            try {
+                const payload = JSON.stringify(state);
+                lastPayload = payload;
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'footballDraw', 'mainState');
+                await setDoc(docRef, { payload, updatedAt: Date.now(), uid: user.uid });
+            } catch (err) {
+                console.error("Sync error", err);
+            } finally {
+                setTimeout(() => syncStatus.classList.add('hidden'), 500);
+            }
+        }
+
+        function compressImage(base64Str) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.src = base64Str;
+                img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    const MAX = 80; 
+                    let w = img.width, h = img.height;
+                    if (w > h) { if (w > MAX) { h *= MAX/w; w = MAX; } }
+                    else { if (h > MAX) { w *= MAX/h; h = MAX; } }
+                    canvas.width = w; canvas.height = h;
+                    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                    resolve(canvas.toDataURL('image/jpeg', 0.5));
+                };
+            });
+        }
+
+        window.switchTab = (tabId) => {
+            if (isObsMode) return;
+            currentTab = tabId;
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+            document.getElementById(tabId).classList.remove('hidden');
+            ['setup', 'draw', 'result'].forEach(t => {
+                const btn = document.getElementById(`btn-tab-${t}`);
+                if (btn) btn.className = `px-3 py-1.5 text-xs rounded-md transition whitespace-nowrap ${(`tab-${t}` === tabId) ? 'bg-blue-600 text-white' : 'hover:bg-white/5'}`;
+            });
+        };
+
+        function renderUI() {
+            const { totalTeams: total, groups: gCount } = currentState.config;
+            if (total === 0) return;
+            const minTeams = Math.floor(total / gCount);
+            const extra = total % gCount;
+            const groupNames = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+
+            // Render Setup Grid
+            teamInputsGrid.innerHTML = "";
+            currentState.teams.forEach((team, i) => {
+                const div = document.createElement('div');
+                div.className = "p-2 bg-white/5 rounded-lg border border-white/5 flex gap-2 items-center";
+                div.innerHTML = `
+                    <div class="relative w-10 h-10 flex-shrink-0 bg-slate-800 rounded-full overflow-hidden border border-white/10">
+                        ${team.logo ? `<img src="${team.logo}" class="w-full h-full object-cover">` : ''}
+                        <input type="file" accept="image/*" class="absolute inset-0 opacity-0 cursor-pointer">
+                    </div>
+                    <input type="text" value="${team.name}" class="flex-1 bg-slate-900/50 border border-slate-700 p-1 rounded text-xs outline-none focus:border-blue-500">
+                `;
+                div.querySelector('input[type="file"]').onchange = async (e) => {
+                    const file = e.target.files[0];
+                    if (file) {
+                        const reader = new FileReader();
+                        reader.onload = async (ev) => {
+                            const compressed = await compressImage(ev.target.result);
+                            const newTeams = [...currentState.teams];
+                            newTeams[i].logo = compressed;
+                            syncState({...currentState, teams: newTeams});
+                        };
+                        reader.readAsDataURL(file);
+                    }
+                };
+                div.querySelector('input[type="text"]').onchange = (e) => {
+                    const newTeams = [...currentState.teams];
+                    newTeams[i].name = e.target.value;
+                    syncState({...currentState, teams: newTeams});
+                };
+                teamInputsGrid.appendChild(div);
+            });
+
+            // Render Pool
+            const pool = currentState.teams.filter(t => !t.groupSlot);
+            document.getElementById('pool-count').innerText = pool.length;
+            poolContainer.innerHTML = "";
+            pool.forEach(team => {
+                const item = document.createElement('div');
+                item.className = `p-1.5 bg-slate-800 rounded border border-slate-700 text-[10px] flex items-center gap-1.5 team-item ${selectedTeamId === team.id ? 'selected-team' : ''}`;
+                item.innerHTML = `<div class="w-4 h-4 rounded-full bg-slate-700 overflow-hidden flex-shrink-0">${team.logo ? `<img src="${team.logo}" class="w-full h-full object-cover">` : ''}</div><span class="truncate max-w-[60px]">${team.name}</span>`;
+                item.onclick = () => { selectedTeamId = (selectedTeamId === team.id) ? null : team.id; renderUI(); };
+                poolContainer.appendChild(item);
+            });
+
+            // Render Admin Drawing Grid
+            adminGroupsGrid.innerHTML = "";
+            for (let i = 0; i < gCount; i++) {
+                const name = groupNames[i];
+                const limit = (i < extra) ? minTeams + 1 : minTeams;
+                const div = document.createElement('div');
+                div.className = "p-2 bg-white/5 rounded-lg border border-white/5 space-y-1.5";
+                div.innerHTML = `<h3 class="text-[10px] font-bold text-slate-500 uppercase">Group ${name}</h3>`;
+                for (let j = 1; j <= limit; j++) {
+                    const slot = `${name}${j}`;
+                    const team = currentState.teams.find(t => t.groupSlot === slot);
+                    const slotEl = document.createElement('div');
+                    slotEl.className = "flex items-center gap-2 p-1.5 bg-slate-900/40 rounded border border-white/5 text-[10px] cursor-pointer hover:bg-slate-800 transition";
+                    slotEl.innerHTML = `<span class="text-blue-500 font-bold">${slot}</span><div class="flex-1 truncate">${team ? team.name : '<span class="text-slate-700 italic">ว่าง</span>'}</div>${team ? `<button class="text-red-500 px-1" onclick="event.stopPropagation(); unassignTeam(${team.id})">✕</button>` : ''}`;
+                    slotEl.onclick = () => assignToSlot(slot);
+                    div.appendChild(slotEl);
+                }
+                adminGroupsGrid.appendChild(div);
+            }
+
+            // Render Results Display (ส่วนที่ OBS เห็น)
+            groupsDisplay.innerHTML = "";
+            for (let i = 0; i < gCount; i++) {
+                const name = groupNames[i];
+                const gTeams = currentState.teams.filter(t => t.groupSlot && t.groupSlot.startsWith(name)).sort((a,b) => a.groupSlot.localeCompare(b.groupSlot));
+                const card = document.createElement('div');
+                card.className = "glass-card rounded-xl overflow-hidden group-card animate-pop shadow-2xl";
+                card.innerHTML = `
+                    <div class="bg-blue-600 p-2 text-center font-bold text-white text-sm uppercase tracking-widest">Group ${name}</div>
+                    <div class="p-2 space-y-2 min-h-[150px]">
+                        ${gTeams.length > 0 ? gTeams.map(t => `
+                            <div class="flex items-center gap-3 p-2 bg-white/5 rounded-lg border border-white/5 shadow-inner">
+                                <div class="w-8 h-8 rounded-full bg-slate-800 overflow-hidden flex-shrink-0 border border-white/10">
+                                    ${t.logo ? `<img src="${t.logo}" class="w-full h-full object-cover">` : ''}
+                                </div>
+                                <span class="text-sm font-semibold text-slate-100">${t.name}</span>
+                            </div>
+                        `).join('') : '<div class="h-full flex items-center justify-center text-slate-600 text-[10px] italic">รอยืนยันรายชื่อ...</div>'}
+                    </div>
+                `;
+                groupsDisplay.appendChild(card);
+            }
+        }
+
+        window.assignToSlot = (slot) => {
+            if (selectedTeamId === null) return;
+            const newTeams = JSON.parse(JSON.stringify(currentState.teams));
+            const idx = newTeams.findIndex(t => t.id === selectedTeamId);
+            newTeams.forEach(t => { if (t.groupSlot === slot) t.groupSlot = null; });
+            newTeams[idx].groupSlot = slot;
+            selectedTeamId = null;
+            syncState({...currentState, teams: newTeams});
+        };
+
+        window.unassignTeam = (tid) => {
+            const newTeams = JSON.parse(JSON.stringify(currentState.teams));
+            const idx = newTeams.findIndex(t => t.id === tid);
+            newTeams[idx].groupSlot = null;
+            syncState({...currentState, teams: newTeams});
+        };
+
+        document.getElementById('setup-manual-btn').onclick = () => {
+            const total = parseInt(document.getElementById('total-teams').value);
+            const groups = parseInt(document.getElementById('group-count').value);
+            if (groups > total || groups <= 0) return alert("ข้อมูลไม่ถูกต้อง");
+            const teams = Array.from({ length: total }, (_, i) => ({ id: i, name: `Team ${i+1}`, logo: null, groupSlot: null }));
+            syncState({ config: { totalTeams: total, groups }, teams });
+            switchTab('tab-setup');
+        };
+
+        document.getElementById('reset-btn').onclick = () => {
+            if (confirm("คุณต้องการล้างข้อมูลทั้งหมดใช่หรือไม่?")) {
+                syncState({ config: { totalTeams: 0, groups: 0 }, teams: [] });
+            }
+        };
+
+        document.getElementById('apply-bulk-btn').onclick = () => {
+            const names = document.getElementById('bulk-team-input').value.split('\n').map(n => n.trim()).filter(n => n !== "");
+            if (names.length === 0) return;
+            const newTeams = JSON.parse(JSON.stringify(currentState.teams));
+            names.forEach((name, i) => { if (newTeams[i]) newTeams[i].name = name; });
+            syncState({...currentState, teams: newTeams});
+            document.getElementById('bulk-team-input').value = "";
+        };
+
+        switchTab('tab-setup');
+    </script>
+</body>
+</html>
